@@ -62,6 +62,10 @@ extern "C" {
   #include "platform/linux/rtx_hdr_runtime.h"
 #endif
 
+#ifdef __APPLE__
+  #include "src/platform/macos/misc.h"
+#endif
+
 #ifdef _WIN32
   #include "src/platform/windows/display.h"
   #include "src/platform/windows/display_helper_integration.h"
@@ -1868,6 +1872,10 @@ namespace video {
   std::shared_ptr<platf::display_t> make_black_display(const config_t &config) {
     return ::cuda::make_black_display(config);
   }
+#elif defined(__APPLE__)
+  std::shared_ptr<platf::display_t> make_black_display(const config_t &config) {
+    return platf::black_display(config);
+  }
 #else
   std::shared_ptr<platf::display_t> make_black_display(const config_t &) {
     return {};
@@ -2517,6 +2525,7 @@ namespace video {
     {
       // Common options
       {
+        {"low_power"s, 1},
         {"async_depth"s, 1},
         {"idr_interval"s, std::numeric_limits<int>::max()},
       },
@@ -2524,12 +2533,16 @@ namespace video {
       {},  // HDR-specific options
       {},  // YUV444 SDR-specific options
       {},  // YUV444 HDR-specific options
-      {},  // Fallback options
+      {
+        // Fallback options
+        {"low_power"s, 0},  // Not all VAAPI drivers expose LP entrypoints
+      },
       "av1_vaapi"s,
     },
     {
       // Common options
       {
+        {"low_power"s, 1},
         {"async_depth"s, 1},
         {"sei"s, 0},
         {"idr_interval"s, std::numeric_limits<int>::max()},
@@ -2538,12 +2551,16 @@ namespace video {
       {},  // HDR-specific options
       {},  // YUV444 SDR-specific options
       {},  // YUV444 HDR-specific options
-      {},  // Fallback options
+      {
+        // Fallback options
+        {"low_power"s, 0},  // Not all VAAPI drivers expose LP entrypoints
+      },
       "hevc_vaapi"s,
     },
     {
       // Common options
       {
+        {"low_power"s, 1},
         {"async_depth"s, 1},
         {"sei"s, 0},
         {"idr_interval"s, std::numeric_limits<int>::max()},
@@ -2552,7 +2569,10 @@ namespace video {
       {},  // HDR-specific options
       {},  // YUV444 SDR-specific options
       {},  // YUV444 HDR-specific options
-      {},  // Fallback options
+      {
+        // Fallback options
+        {"low_power"s, 0},  // Not all VAAPI drivers expose LP entrypoints
+      },
       "h264_vaapi"s,
     },
     // RC buffer size will be set in platform code if supported
@@ -2610,12 +2630,16 @@ namespace video {
     },
     {
       // Common options
+      // Note: max_ref_frames is intentionally omitted for H.264 because
+      // VideoToolbox on Apple Silicon produces all-IDR output when
+      // ReferenceBufferCount=1 is set for H.264, causing massive bandwidth
+      // inflation (~3x) and frame drops. HEVC and AV1 are unaffected and
+      // retain max_ref_frames=1. See LizardByte/Sunshine#5013.
       {
         {"allow_sw"s, &config::video.vt.vt_allow_sw},
         {"require_sw"s, &config::video.vt.vt_require_sw},
         {"realtime"s, &config::video.vt.vt_realtime},
         {"prio_speed"s, 1},
-        {"max_ref_frames"s, 1},
       },
       {},  // SDR-specific options
       {},  // HDR-specific options
@@ -2627,7 +2651,7 @@ namespace video {
       },
       "h264_videotoolbox"s,
     },
-    DEFAULT
+    PARALLEL_ENCODING
   };
 #endif
 
@@ -2894,10 +2918,20 @@ namespace video {
     int max_attempts = 2;
     std::chrono::milliseconds base_delay = 200ms;
 #ifdef _WIN32
+    // The extended ladder only exists for the window right after an APPLY, and a
+    // bounded stream start has to spend that window inside the same budget the
+    // client's first-video deadline uses. Outside the window nothing changes.
+    std::optional<std::chrono::steady_clock::time_point> settle_deadline;
     const auto ms_since_apply = display_helper_integration::ms_since_last_apply();
     if (ms_since_apply < 5000) {
-      max_attempts = 5;
-      base_delay = 300ms;
+      const auto stream_start_budget = display_helper_integration::remaining_stream_start_budget();
+      if (!stream_start_budget || *stream_start_budget > 0ms) {
+        max_attempts = 5;
+        base_delay = 300ms;
+      }
+      if (stream_start_budget) {
+        settle_deadline = std::chrono::steady_clock::now() + *stream_start_budget;
+      }
     }
 #endif
 
@@ -2912,6 +2946,12 @@ namespace video {
       // The capture code depends on us to sleep between failures.
       // Use progressive delays for topology changes to give the display time to settle.
       auto delay = base_delay + std::chrono::milliseconds(x * 100);
+#ifdef _WIN32
+      if (settle_deadline) {
+        const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(*settle_deadline - std::chrono::steady_clock::now());
+        delay = std::max(0ms, std::min(delay, remaining));
+      }
+#endif
       std::this_thread::sleep_for(delay);
     }
   }
@@ -5067,7 +5107,7 @@ namespace video {
 #ifdef _WIN32
     const bool legacy_amf_session = session_encoder == &amdvce_ffmpeg;
 #else
-    const bool legacy_amf_session = false;
+    bool legacy_amf_session = false;  // no AMF here; not const, so the teardown thread captures it as on Windows
 #endif
     bool native_amf_runtime_failed = false;
     const auto session_encoder_flags = session_encoder->flags;
@@ -6235,10 +6275,13 @@ namespace video {
     hdr_info = std::make_unique<hdr_info_raw_t>(false);
     if (colorspace_is_hdr(colorspace)) {
       SS_HDR_METADATA metadata {};
+#ifdef SUNSHINE_ENABLE_NV_TRUEHDR
       if (config.rtx_hdr_active) {
         metadata = synthesize_rtx_hdr_metadata(config.rtx_hdr_peak_nits);
         hdr_info = std::make_unique<hdr_info_raw_t>(true, metadata);
-      } else if (display_is_hdr && disp.get_hdr_metadata(metadata)) {
+      } else
+#endif
+      if (display_is_hdr && disp.get_hdr_metadata(metadata)) {
         hdr_info = std::make_unique<hdr_info_raw_t>(true, metadata);
       } else {
         BOOST_LOG(error) << "Couldn't get display hdr metadata when colorspace selection indicates it should have one";
@@ -6335,7 +6378,9 @@ namespace video {
     std::vector<std::uint8_t> frame;
     std::size_t critical_bytes = 0;
     pyrowave::policy::detail_fec_controller_t detail_fec_controller(config.framerate);
+#ifdef SUNSHINE_ENABLE_NV_TRUEHDR
     rtx_hdr_metadata_refresh_state_t metadata_refresh;
+#endif
     while (true) {
       raise_touch_port_if_geometry_changed(touch_port_event, disp.get(), config);
       // Capture can change before the first encoded packet too.
@@ -7474,7 +7519,16 @@ namespace video {
 
     if (new_encoder == nullptr) {
       BOOST_LOG(fatal) << "Unable to initialize a working video encoder during startup."sv;
-      if (!config::video.adapter_name.empty() || !config::video.adapter_pnp_id.empty()) {
+#ifdef __APPLE__
+      // Encoders are validated on a captured frame, so without the permission every one fails.
+      const bool screen_capture_denied = !platf::is_screen_capture_allowed();
+#else
+      constexpr bool screen_capture_denied = false;
+#endif
+      if (screen_capture_denied) {
+        BOOST_LOG(fatal) << "Vibeshine isn't allowed to record the screen. Allow it in 'System Settings' -> "
+                            "'Privacy & Security', then restart Vibeshine."sv;
+      } else if (!config::video.adapter_name.empty() || !config::video.adapter_pnp_id.empty()) {
         BOOST_LOG(fatal) << "Please ensure the selected GPU is available and its encoder driver is working."sv;
       } else {
         BOOST_LOG(fatal) << "Please check the GPU driver and configured encoder."sv;

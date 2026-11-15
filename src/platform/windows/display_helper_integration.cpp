@@ -42,6 +42,7 @@
   #include "src/platform/windows/display_helper_reactivation.h"
   #include "src/globals.h"
   #include "src/logging.h"
+  #include "src/version_compare.h"
   #include "src/platform/windows/display_helper_coordinator.h"
   #include "src/platform/windows/display_helper_request_helpers.h"
   #include "src/platform/windows/frame_limiter_nvcp.h"
@@ -908,11 +909,7 @@ namespace {
       default:
         break;
     }
-#ifdef PROJECT_VERSION_PRERELEASE
-    return std::string_view(PROJECT_VERSION_PRERELEASE).empty();
-#else
-    return true;
-#endif
+    return !version_compare::is_prerelease_build(PROJECT_BUILD_CHANNEL, PROJECT_VERSION);
   }
   static std::atomic<std::uint64_t> g_restore_generation {0};
   static std::atomic<std::uint64_t> g_final_restore_cleanup_generation {0};
@@ -931,6 +928,12 @@ namespace {
   // can add a stabilization delay before attempting to reinit after topology changes.
   static std::atomic<std::int64_t> g_last_apply_completed_us {0};
   static std::atomic<std::uint64_t> g_last_apply_generation {0};
+
+  // Deadline of the most recent bounded stream-start APPLY in steady-clock
+  // microseconds, or zero when the most recent APPLY was unbounded. Capture
+  // start reads it so its own settling waits are deducted from the same budget
+  // instead of running after it has already expired.
+  static std::atomic<std::int64_t> g_stream_start_deadline_us {0};
 
   struct physical_settings_snapshot_t {
     display_device::DisplaySettingsSnapshot settings;
@@ -1645,11 +1648,17 @@ namespace {
           } else if (wait_result == WAIT_TIMEOUT) {
             BOOST_LOG(warning) << "Display helper: process did not exit within "
                                << kHelperForceKillWaitMs
-                               << " ms after engine-switch termination; continuing with cleanup.";
+                               << " ms after engine-switch termination; refusing to reuse it.";
+            g_running_helper_legacy.reset();
+            note_helper_start_failure("engine-switch termination timeout");
+            return false;
           } else {
             DWORD wait_err = GetLastError();
             BOOST_LOG(warning) << "Display helper: wait after engine-switch termination failed (winerr="
-                               << wait_err << "); continuing with cleanup.";
+                               << wait_err << "); refusing to reuse it.";
+            g_running_helper_legacy.reset();
+            note_helper_start_failure("engine-switch termination wait failure");
+            return false;
           }
           g_running_helper_legacy.reset();
           if (!sleep_with_cancellation(
@@ -1693,56 +1702,58 @@ namespace {
           return false;
         }
 
-        if (platf::display_helper_client::send_ping_fast(
-              100,
-              operation_deadline)) {
-          BOOST_LOG(debug) << "Display helper hard restart skipped because existing helper accepted a fast ping.";
-          return true;
-        }
-        if (!platf::display_helper_client::reset_connection_cancellable(
-              cancellation_predicate,
-              operation_deadline)) {
-          return false;
-        }
-        BOOST_LOG(warning) << "Display helper hard restart requested because existing helper did not accept a fast ping.";
+        if (engine_matches) {
+          if (platf::display_helper_client::send_ping_fast(
+                100,
+                operation_deadline)) {
+            BOOST_LOG(debug) << "Display helper hard restart skipped because existing helper accepted a fast ping.";
+            return true;
+          }
+          if (!platf::display_helper_client::reset_connection_cancellable(
+                cancellation_predicate,
+                operation_deadline)) {
+            return false;
+          }
+          BOOST_LOG(warning) << "Display helper hard restart requested because existing helper did not accept a fast ping.";
 
-        BOOST_LOG(warning) << "Display helper: hard restart requested; terminating existing instance (pid=" << pid
-                           << ") with no grace period.";
-        if (!platf::display_helper_client::reset_connection_cancellable(
-              cancellation_predicate,
-              operation_deadline)) {
-          return false;
-        }
-        terminate_helper_process();
+          BOOST_LOG(warning) << "Display helper: hard restart requested; terminating existing instance (pid=" << pid
+                             << ") with no grace period.";
+          if (!platf::display_helper_client::reset_connection_cancellable(
+                cancellation_predicate,
+                operation_deadline)) {
+            return false;
+          }
+          terminate_helper_process();
 
-        DWORD wait_result = WAIT_TIMEOUT;
-        if (!wait_for_process_with_cancellation(
-              h,
-              kHelperForceKillWaitMs,
-              cancellation_predicate,
-              wait_result,
-              operation_deadline)) {
-          return false;
-        }
-        if (wait_result == WAIT_OBJECT_0) {
-          DWORD exit_code = 0;
-          GetExitCodeProcess(h, &exit_code);
-          BOOST_LOG(info) << "Display helper exited after forced termination (code=" << exit_code << ").";
-        } else if (wait_result == WAIT_TIMEOUT) {
-          BOOST_LOG(warning) << "Display helper: process did not exit within " << kHelperForceKillWaitMs
-                             << " ms after termination request; continuing with cleanup.";
-        } else {
-          DWORD wait_err = GetLastError();
-          BOOST_LOG(warning) << "Display helper: wait after termination failed (winerr=" << wait_err
-                             << "); continuing with cleanup.";
-        }
+          DWORD wait_result = WAIT_TIMEOUT;
+          if (!wait_for_process_with_cancellation(
+                h,
+                kHelperForceKillWaitMs,
+                cancellation_predicate,
+                wait_result,
+                operation_deadline)) {
+            return false;
+          }
+          if (wait_result == WAIT_OBJECT_0) {
+            DWORD exit_code = 0;
+            GetExitCodeProcess(h, &exit_code);
+            BOOST_LOG(info) << "Display helper exited after forced termination (code=" << exit_code << ").";
+          } else if (wait_result == WAIT_TIMEOUT) {
+            BOOST_LOG(warning) << "Display helper: process did not exit within " << kHelperForceKillWaitMs
+                               << " ms after termination request; continuing with cleanup.";
+          } else {
+            DWORD wait_err = GetLastError();
+            BOOST_LOG(warning) << "Display helper: wait after termination failed (winerr=" << wait_err
+                               << "); continuing with cleanup.";
+          }
 
-        // Small delay to reduce the chance of named pipe / mutex conflicts during rapid restart.
-        if (!sleep_with_cancellation(
-              std::chrono::milliseconds(100),
-              cancellation_predicate,
-              operation_deadline)) {
-          return false;
+          // Small delay to reduce the chance of named pipe / mutex conflicts during rapid restart.
+          if (!sleep_with_cancellation(
+                std::chrono::milliseconds(100),
+                cancellation_predicate,
+                operation_deadline)) {
+            return false;
+          }
         }
       } else {
         // Process exited; fall through to restart
@@ -2350,6 +2361,15 @@ namespace display_helper_integration {
       if (startup_deadline == std::chrono::steady_clock::time_point {}) {
         startup_deadline = std::chrono::steady_clock::now() + verification_timeout;
       }
+      // Publish the budget before any helper work so the capture thread's own
+      // post-APPLY settling waits share this deadline rather than starting a
+      // fresh window after it has expired. An unbounded APPLY clears it.
+      g_stream_start_deadline_us.store(
+        retry_policy == ApplyRetryPolicy::StreamStart ?
+          std::chrono::duration_cast<std::chrono::microseconds>(startup_deadline.time_since_epoch()).count() :
+          0,
+        std::memory_order_release
+      );
       const std::function<bool()> startup_cancellation_predicate = [&]() {
         return cancellation_requested(cancellation_predicate) ||
                (retry_policy == ApplyRetryPolicy::StreamStart &&
@@ -2642,6 +2662,15 @@ namespace display_helper_integration {
     return *result ? ApplyVerificationStatus::Unknown : ApplyVerificationStatus::Failed;
   }
 
+  std::optional<std::chrono::milliseconds> remaining_stream_start_budget() {
+    const auto deadline_us = g_stream_start_deadline_us.load(std::memory_order_acquire);
+    if (deadline_us == 0) {
+      return std::nullopt;
+    }
+    const auto remaining_us = deadline_us - now_steady_us();
+    return std::chrono::milliseconds(remaining_us > 0 ? remaining_us / 1000 : 0);
+  }
+
   bool reactivate_owned_virtual_display(
     const std::string &device_id,
     const std::function<bool()> &validate_owner,
@@ -2667,6 +2696,27 @@ namespace display_helper_integration {
       std::move(cancelled),
       static_cast<int>(remaining.count())
     );
+  }
+
+  bool run_owned_layout_repair(
+    const std::function<bool()> &validate_owner,
+    const std::function<void()> &repair,
+    const std::function<bool()> &cancelled
+  ) {
+    // The caller observes the desktop again within a fraction of a second, so
+    // never wait here: a queued APPLY or REVERT decides the layout instead.
+    std::unique_lock<std::mutex> execution_lock(pending_apply_execution_mutex(), std::try_to_lock);
+    if (!execution_lock.owns_lock() || cancellation_requested(cancelled) || has_pending_apply() ||
+        g_restore_expected.load(std::memory_order_acquire) || !validate_owner() ||
+        cancellation_requested(cancelled)) {
+      return false;
+    }
+    auto borrowed_output_mutation = display_helper::borrow::native_mutation_scope_t::enter(false);
+    if (!borrowed_output_mutation) {
+      return false;
+    }
+    repair();
+    return true;
   }
 
   bool apply(
