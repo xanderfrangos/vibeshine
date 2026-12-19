@@ -100,6 +100,7 @@
 #endif
 // Header-only policy used by shared launch code; safe on every platform.
 #include "tools/playnite_launcher/lossless_scaling_policy.h"
+#include "steam_big_picture_notify.h"
 #include "remote_monitor_profile_policy.h"
 #ifdef _WIN32
   #include "platform/windows/virtual_display.h"
@@ -1388,6 +1389,7 @@ namespace proc {
     _app.launch_start_ticks = (std::uint64_t(launch_time.dwHighDateTime) << 32) | launch_time.dwLowDateTime;
 #endif
     _app_id = (int) util::from_view(_app.id);
+    platf::steam::big_picture::notify_changed();
     audio::app_started();
 #ifdef _WIN32
     platf::dualsense_usbip_gamepad::set_application_active(true);
@@ -2995,6 +2997,7 @@ namespace proc {
     _active_client_vdd_identity_token = 0;
     _app_launch_time = {};
     _app_id = -1;
+    platf::steam::big_picture::notify_changed();
 #ifdef _WIN32
     // A suspended application owns its limiter independently of RTSP/WebRTC.
     // Drop that lifetime under the stream lifecycle gate before restoring config;

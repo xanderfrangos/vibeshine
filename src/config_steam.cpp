@@ -11,6 +11,9 @@
   #include "steam_sync_policy.h"
 
   #include <nlohmann/json.hpp>
+  #ifdef _WIN32
+    #include "platform/windows/steam_big_picture_controls.h"
+  #endif
 #endif
 
 #include <algorithm>
@@ -125,6 +128,7 @@ namespace config {
     consume(vars, "steam_autosync_remove_uninstalled", result.autosync_remove_uninstalled);
     consume(vars, "steam_include_tools", result.include_tools);
     consume(vars, "steam_match_shortcut_artwork", result.match_shortcut_artwork);
+    consume(vars, "steam_big_picture_controls", result.big_picture_controls);
     parse_exclusions(vars, result);
 #if defined(__linux__)
     return normalize_steam_policy(result, true);
@@ -147,6 +151,10 @@ namespace config {
       .match_shortcut_artwork = steam.match_shortcut_artwork,
       .exclusions = steam.exclude_games_meta,
     });
+  #ifdef _WIN32
+    // Independent of library sync: the controls only need Steam to be running.
+    platf::steam::big_picture::configure(steam.big_picture_controls);
+  #endif
     if (!steam.enabled || !steam.auto_sync) {
       return;
     }

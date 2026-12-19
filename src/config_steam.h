@@ -20,6 +20,9 @@ namespace config {
     // exists for users who intentionally expose Steam tools in their catalog.
     bool include_tools = false;
     bool match_shortcut_artwork = true;
+    // Show stream controls inside Steam Big Picture (Windows). Opt-in because it needs Steam's
+    // CEF debug port, which any local program can use while it is on.
+    bool big_picture_controls = false;
     std::vector<std::string> exclude_games;
     std::vector<id_name_t> exclude_games_meta;
   };

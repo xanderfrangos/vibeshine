@@ -1386,6 +1386,12 @@ export const settingsDestinations: Array<{
     ],
   },
   {
+    labelKey: 'ui.integrations.steam.bigPictureTitle',
+    to: '/integrations#steam-big-picture-heading',
+    platform: 'windows',
+    keys: ['steam_big_picture_controls'],
+  },
+  {
     labelKey: 'ui.integrations.lutris.name',
     to: '/integrations#integration-lutris',
     platform: 'linux',
