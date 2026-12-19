@@ -137,7 +137,7 @@ namespace config {
       int rc_mode;  // 0=driver, 1=cqp, 2=cbr, 4=vbr
     } vk;
 
-    // NVIDIA TrueHDR (RTX HDR) SDR->HDR synthesis. Conversion is opt-in per app via
+    // SDR to HDR synthesis. Both Windows providers share the legacy rtx_hdr opt-in via
     // runtime overrides.
     // Tuning dials mirror the NVIDIA App RTX HDR overlay. Per-app overrides live in apps.json
     // (see proc::ctx_t).
@@ -149,6 +149,8 @@ namespace config {
       int saturation;  ///< -100..100 (overlay "Saturation", default 0 = neutral)
       int middle_gray;  ///< 10..100 (overlay "Middle Gray", default 50)
       int peak_brightness;  ///< 400..2000 nits (overlay "Peak Brightness", default 1000)
+      bool auto_hdr {false};  ///< Windows Auto HDR conversion. Existing NVIDIA configurations default to RTX HDR.
+      bool desktop_always {false};  ///< Desktop: convert every frame instead of detecting foreground games.
     } rtx_hdr;
 
     std::string capture;
@@ -231,7 +233,7 @@ namespace config {
       bool config_revert_on_disconnect;  ///< Specify whether to revert display configuration on client disconnect.
       int paused_virtual_display_timeout_secs;  ///< Optional delay before virtual display cleanup while stream is paused (0 keeps alive).
       enum class helper_engine_e : int {
-        automatic,  ///< v2 engine on pre-release builds, legacy engine on stable releases.
+        automatic,  ///< Use the default v2 state-machine engine.
         v2,  ///< Always use the v2 state-machine engine.
         legacy  ///< Always use the legacy engine.
       };
@@ -268,7 +270,6 @@ namespace config {
     bool install_steam_drivers;
     bool sink_capture_only;  ///< Capture the selected Windows audio sink without changing default outputs.
     std::string format {"opus"};  ///< Encoded stream format: Opus, AC-3, or E-AC-3.
-    bool high_quality_audio {false};  ///< Higher bitrate for negotiated Dolby streams; ignored for Opus.
   };
 
   constexpr int ENCRYPTION_MODE_NEVER = 0;  // Never use video encryption, even if the client supports it
@@ -510,6 +511,8 @@ namespace config {
   extern stream_t stream;
   // One snapshot of the last completed apply; 0 preserves ENet defaults.
   std::chrono::milliseconds get_control_peer_timeout();
+  // Last completed apply, sampled when a PyroWave session creates its encoder.
+  bool get_pyrowave_high_priority();
   // app_resume_terminate from the last completed apply. Request handlers read
   // this instead of `video`, which a hot apply resets and rewrites.
   bool get_app_resume_terminate();

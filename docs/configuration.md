@@ -865,8 +865,12 @@ controller of another client. This option does not create or redirect controller
             <br>
             <br>
             On macOS, a pen is posted as a tablet device, so apps that read pressure, tilt, and the eraser
-            see them. macOS has no public way to inject multi-touch, so a tap clicks, one or two fingers
-            scroll, and holding a finger before moving it drags. This needs the same Accessibility permission as mouse and keyboard input.
+            see them. Fingers are emulated by default: a tap clicks, one or two fingers scroll, and
+            holding a finger before moving it drags. This needs the same Accessibility permission as mouse and keyboard input.
+            <br>
+            <br>
+            On macOS 27 and later, fingers can reach the Mac as a real touchscreen instead. That needs a build
+            you sign yourself with a capability from Apple, and a Moonlight client that sends native touch. See [Direct touch on macOS 27](macos_touch.md).
         </td>
     </tr>
     <tr>
@@ -1162,20 +1166,19 @@ dualsense_haptics_gain = 1.5
     <tr><td>Example</td><td colspan="2"><code>audio_format = ac3</code></td></tr>
 </table>
 
-### high_quality_audio
+For AC-3 and E-AC-3, the client requests the audio quality for each stream using
+`x-nv-audio.surround.AudioQuality`. The requested quality selects the Dolby bitrate:
 
-<table>
-    <tr>
-        <td>Description</td>
-        <td colspan="2">
-            When AC-3 or E-AC-3 is accepted by the client, selects a higher Dolby bitrate at the cost of increased
-            network bandwidth. Stereo uses 128 kbit/s by default or 192 kbit/s with high quality; AC-3 5.1 uses
-            384 or 640 kbit/s; E-AC-3 5.1 uses 192 or 384 kbit/s. This setting has no effect when Opus is selected.
-        </td>
-    </tr>
-    <tr><td>Default</td><td colspan="2"><code>disabled</code></td></tr>
-    <tr><td>Example</td><td colspan="2"><code>high_quality_audio = enabled</code></td></tr>
-</table>
+| Format | Standard quality | High quality |
+| --- | ---: | ---: |
+| AC-3 or E-AC-3 stereo | 128 kbit/s | 192 kbit/s |
+| AC-3 5.1 | 384 kbit/s | 640 kbit/s |
+| E-AC-3 5.1 | 192 kbit/s | 384 kbit/s |
+
+**Upgrading:** Remove `high_quality_audio` from the host configuration. Vibeshine ignores
+this setting. If you previously used `high_quality_audio = enabled`, select high audio
+quality on the client if it offers that choice. A client requesting standard quality
+(`AudioQuality=0`) now receives 128 kbit/s for stereo AC-3 even if the old setting is enabled.
 
 ### install_steam_audio_drivers
 
@@ -1558,7 +1561,7 @@ An explicit request fails with a client-visible error when the producer cannot c
     <tr>
         <td rowspan="5">Choices</td>
         <td>exclusive</td>
-        <td>Deactivate every other monitor so only the virtual display remains visible. On Windows with the Vibeshine Display Driver, if a monitor connects or disconnects during the stream and Windows switches another monitor back on, Vibeshine switches it off again.</td>
+        <td>Deactivate every other monitor so only the virtual display remains visible.</td>
     </tr>
     <tr>
         <td>extended</td>
@@ -1583,18 +1586,19 @@ relative monitor arrangement. Per-client directions can be saved under
 **Devices → Arrange client displays**. The editor supports left, right, above, below,
 alignment and gap, plus **Preserve / manual**. A saved direction or explicit
 manual rule takes precedence over isolated positioning for that client.
-`dd_configuration_option = verify_only` verifies the existing extended target
-and preserves topology and positions; use an automatic preparation option to
-apply a saved direction. Shared displays use the application layout.
+A virtual-display override on an app or paired client applies its layout and
+saved placement even when display automation is disabled. An inherited virtual
+display uses the host layout when display automation is enabled. Shared
+displays use the application layout.
 
 ### virtual_display_max_clients
 
-Maximum paired-client identities that may own virtual displays at once, from
-`1` to `8`. The default is `4`; set `virtual_display_max_clients = 6` to allow
-six clients. Normal game streams and Remote Monitor share one slot when they
-belong to the same paired client. Retained or retryable displays still own a
-slot until explicitly released. Lowering the setting does not unplug existing
-owners; it prevents new identities until usage falls below the limit.
+Maximum managed virtual screens at once, from `1` to `8`. The default is `4`.
+Normal game streams and the first Remote Monitor screen share a slot when they
+belong to the same paired client. Each extra Remote Monitor screen uses another
+slot. Retained or retryable displays still use a slot until released. When the
+limit is lowered, existing screens keep their slots and new screens wait for
+capacity.
 
 The Windows driver supports eight temporary per-client displays, independently
 of the permanent-display setting. Linux also clamps this limit to configured
@@ -1606,12 +1610,18 @@ limit. Arbitrarily many displays are not supported.
 
 ### Remote Monitor display policy
 
-Remote Monitor uses one stable private virtual display per paired client on
-Windows and Linux. Its display extends the current desktop through the topology
-coordinator. A normal per-client game and Remote Monitor from the same paired
-client share that display identity and release their ownership independently.
-The Remote Monitor disconnect settings below determine whether its display is
-retained for Resume after the stream ends.
+On Windows and Linux, the built-in **Remote Monitor** extends the current
+desktop with a private virtual display. To stream another screen on the same
+workstation, open a second Moonlight window, choose the same paired host, and
+launch **Remote Monitor** again. Vibeshine resumes an available retained screen
+first, or adds a display when the existing screens are already streaming. Each
+window shows a separate host display. Running several windows at once requires
+client support for unique streaming session IDs. **Disconnect Monitor** ends all
+Remote Monitor screens for that pairing.
+
+A normal per-client game and the first Remote Monitor screen share their display
+identity and release their ownership independently. The disconnect settings
+below determine whether each screen is retained when its stream ends.
 
 Set placement, gap, alignment, and primary status under **Devices → Arrange client
 displays** in the v2 interface. Selecting a physical display as a layout anchor
@@ -1803,11 +1813,11 @@ the Applications page; they can be restored from there.
     <tr>
         <td rowspan="5">Choices</td>
         <td>disabled</td>
-        <td>Perform no additional configuration (disables all `dd_` configuration options).</td>
+        <td>Turn off display automation. Explicit virtual-display overrides on Windows still apply their layout.</td>
     </tr>
     <tr>
         <td>verify_only</td>
-        <td>Verify that display is active only (this is a mandatory step without any extra steps to verify display state).</td>
+        <td>Verify that a physical display is active. On Windows, virtual displays still follow the selected layout.</td>
     </tr>
     <tr>
         <td>ensure_active</td>
@@ -1825,11 +1835,11 @@ the Applications page; they can be restored from there.
 
 Display preparation follows Client → Application → Global precedence. A client's
 `dd_configuration_option` override wins over the application's dedicated or generic
-preparation setting. A virtual-display selection or layout at a higher level can
-use its normal virtual layout preparation despite inherited `verify_only`.
-An explicit `verify_only` at the same or a higher level remains authoritative.
-These overrides are temporary for the session. If virtual-display creation falls
-back to a physical output, the virtual-only promotion is not applied.
+preparation setting. On Windows, an app or client that explicitly selects a
+virtual display or its layout applies that layout regardless of the preparation
+setting. An inherited virtual display applies its layout for every enabled
+action, including `verify_only`. A physical fallback uses the resolved physical
+display preparation setting.
 
 ### dd_resolution_option
 
@@ -2105,8 +2115,7 @@ dd_remove_virtual_display_after_restore = disabled
         <td>Description</td>
         <td colspan="2">
             Engine used to apply and restore display settings.
-            In automatic mode the new v2 state-machine engine runs on pre-release builds only;
-            stable releases keep the legacy engine unless you opt in with @code{}v2@endcode.
+            Automatic mode uses v2 on all builds. Select @code{}legacy@endcode to opt into the legacy engine.
             @note{Applies to Windows only.}
         </td>
     </tr>
@@ -2121,7 +2130,7 @@ dd_remove_virtual_display_after_restore = disabled
     <tr>
         <td>Example</td>
         <td colspan="2">@code{}
-            dd_display_helper_engine = v2
+            dd_display_helper_engine = legacy
             @endcode</td>
     </tr>
 </table>
@@ -3189,8 +3198,8 @@ These settings are host-wide and are not application runtime overrides.
             and a value greater than 0, and adds at least 2 error correcting packets when the critical data
             and parity fit in one FEC block. Length-prefixed frames and unaligned record frames receive no
             parity; see [PyroWave protocol](pyrowave-protocol.md) for the packet-size requirements.
-            With record framing and a value greater than 0, encoded image size
-            is capped at the encoder bitrate divided by negotiated FPS. At sustained frame rates below negotiated FPS,
+            With record framing and a value greater than 0, the host budgets one frame at the
+            negotiated FPS, then reserves whole packets for headers and critical parity before encoding. At sustained frame rates below negotiated FPS,
             mostly unchanged pictures also receive adaptive protection for finer detail, using only unused
             bitrate and available FEC block space. Detail parity follows the cadence shortfall, up to 50%,
             independently of this setting's critical-packet rate. This targets flicker caused by packet loss;
@@ -3383,6 +3392,31 @@ These settings are host-wide and are not application runtime overrides.
         <td>Example</td>
         <td colspan="2">@code{}
             pyrowave = disabled
+            @endcode</td>
+    </tr>
+</table>
+
+### pyrowave_high_priority
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Requests HIGH global priority for the Windows and Linux PyroWave Vulkan encode queue.
+            If the driver lacks support or refuses the request, the host uses MEDIUM.
+            The session log reports the requested and effective priority.
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            enabled
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            pyrowave_high_priority = disabled
             @endcode</td>
     </tr>
 </table>
@@ -5128,9 +5162,11 @@ distribution, not only a single maximum. Restore `0` if there is no repeatable b
 
 ### steam_enabled
 
-Enables local Steam library discovery, synchronization, and launch support. Disabled by default on all platforms; it can be combined with `playnite_enabled` or used by itself.
+Enables local Steam library discovery, synchronization, and launch support.
+Steam is always enabled on Linux. On Windows it can be combined with
+`playnite_enabled` or used by itself.
 
-Default: `false`
+Default: `true` on Linux, `false` elsewhere.
 
 ### steam_auto_sync
 
@@ -5140,12 +5176,19 @@ metadata, and artwork changes every 30 seconds while Vibeshine is running.
 Steam-managed entries use stable Steam IDs; manual and Playnite-managed entries
 are preserved.
 
+Non-Steam games added to Steam are included once Steam writes them to
+`userdata/<account>/config/shortcuts.vdf`. A shortcut counts as installed while
+it is in the library. Vibeshine asks Steam to launch it, so configure its target,
+launch options and compatibility settings in Steam. On Linux, direct-launch
+environment overrides do not apply to these shortcuts.
+
 Default: `false`
 
 ### steam_sync_all_installed
 
-Synchronizes every installed Steam game. Disable this to use the recent-game
-count and age policy instead.
+Synchronizes every installed Steam game, including non-Steam shortcuts you
+haven't played yet. Disable this to use the recent-game count and age policy
+instead. Recent sync uses `LastPlayTime` for shortcuts.
 
 Default: `false`
 
@@ -5167,8 +5210,8 @@ Default: `30`
 
 ### steam_autosync_remove_uninstalled
 
-When enabled, Steam-managed entries whose installed manifest disappears are
-removed during synchronization. Manual and Playnite-managed entries are never
+When enabled, Steam-managed entries whose installed manifest or shortcut
+disappears are removed during synchronization. Manual and Playnite-managed entries are never
 removed by this provider. Recent-only synchronization always removes managed
 games that leave the selected recent set so the configured limit remains
 effective.
@@ -5187,6 +5230,30 @@ cannot accidentally exclude a different app. Example:
 Steam compatibility/runtime/tool manifests are also excluded by default based
 on their manifest type and known runtime IDs. Set `steam_include_tools = true`
 to import those records intentionally.
+
+### steam_match_shortcut_artwork
+
+**Integrations → Steam → Find non-Steam box art by name** looks up missing
+portraits during sync and when you select a shortcut in the application picker.
+Vibeshine prefers a local Steam grid portrait. Otherwise it requests a title
+index by prefix from LizardByte GameDB, matches the name locally, and downloads
+an IGDB cover only for a unique match. If the title is ambiguous or missing,
+you can choose a cover manually.
+
+Turning this off stops new name lookups without removing cached covers or
+changing Steam store artwork. Sync preserves covers you select in Vibeshine.
+
+Default: `true`
+
+### steam_big_picture_on_stream
+
+On Windows and Linux desktop hosts, open Steam Big Picture before launching
+a synchronized game through Steam. Ending the app session exits Big Picture
+even if it was already open. A resumable disconnect leaves Big Picture open.
+This setting applies to Steam-mediated launches. Linux direct launches and
+SteamOS Gaming Mode keep their normal behavior.
+
+Default: disabled.
 
 ### steam_include_tools
 
@@ -5406,15 +5473,30 @@ Sets the real-time statistics polling interval in milliseconds. Lower values ref
 
 ### rtx_hdr
 
-Enables RTX HDR processing when the active NVIDIA environment supports it.
+An app or client override of `true` enables SDR-to-HDR conversion for HDR streams. The source display stays in SDR. SDR streams bypass conversion. In the Windows app editor, choose **HDR conversion** to set the provider, choose **Off** to disable conversion, or choose **Default** to follow the client.
+
+### hdr_provider
+
+On Windows, set `hdr_provider` alongside `rtx_hdr = true` in the app or client overrides. Choose `auto_hdr` for Auto HDR or `rtx_hdr` for NVIDIA RTX HDR. Existing configurations without a provider keep RTX HDR on NVIDIA. Other adapters use Auto HDR.
+
+Auto HDR applies the local Windows tone mapping to captured SDR game frames, including frames from a virtual display. It leaves the Windows Auto HDR switch and game settings alone. Availability depends on the Windows build and the conversion device's D3D11 capabilities. If the transform is unavailable, the stream uses neutral SDR-to-PQ mapping. Both providers share the brightness controls. Only RTX HDR uses contrast, saturation and middle gray.
+
+### rtx_hdr_desktop_always
+
+On Windows and Linux, select **RTX HDR** for the Desktop app and start an HDR stream with `rtx_hdr = true`. Choose when to convert the captured SDR image:
+
+- **Detected games only** (`false`, default): Convert while a recognized game started during the Desktop session has focus on the streamed display. You can launch it yourself. Switching to another app pauses conversion.
+- **Always** (`true`): Convert the entire streamed display, including the desktop and other applications. Use this if a game isn't recognized.
+
+Windows checks for active Playnite games, common game installation paths, game engine indicators and exclusive Direct3D fullscreen. Fullscreen alone isn't enough. Linux detection requires KDE Plasma (KWin); see [RTX HDR on Linux](linux/rtx-hdr.md#desktop-and-game-detection). The setting doesn't change Windows Auto HDR or foreground matching for individually launched apps.
 
 ### rtx_hdr_force_sdr
 
-Forces the source display to remain SDR while RTX HDR performs the SDR-to-HDR conversion.
+Legacy compatibility setting. Both providers keep the source display in SDR automatically.
 
 ### rtx_hdr_sdr_brightness
 
-Sets the RTX HDR SDR brightness control.
+Adjusts the brightness of frames outside the selected conversion scope. The range is 0 to 100, with 0 for neutral brightness.
 
 ### rtx_hdr_contrast
 
@@ -5430,7 +5512,7 @@ Sets the RTX HDR middle-gray control.
 
 ### rtx_hdr_peak_brightness
 
-Sets the RTX HDR peak-brightness control.
+Sets the target peak brightness of the HDR client display in nits for both providers. The range is 400 to 2000 and the default is 1000.
 
 ### session_history_enabled
 

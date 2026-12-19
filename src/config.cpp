@@ -1116,6 +1116,7 @@ namespace config {
     // Only completed applies publish this setting; the control thread never
     // reads the mutable/reset-in-progress configuration objects.
     std::atomic<std::uint32_t> g_control_peer_timeout_ms {0};
+    std::atomic<bool> g_pyrowave_high_priority {true};
     // Serverinfo, applist and launch read this from HTTP threads while a
     // configuration save may be resetting and rewriting `video`.
     std::atomic<bool> g_app_resume_terminate {true};
@@ -1132,6 +1133,7 @@ namespace config {
     const sunshine_t default_sunshine = sunshine;
 
     std::unordered_map<std::string, std::string> command_line_overrides;
+    std::bitset<flag::FLAG_SIZE> command_line_flag_toggles;
 
     void reset_runtime_config_to_defaults() {
       const auto preserved_username = sunshine.username;
@@ -1159,6 +1161,10 @@ namespace config {
 
   std::chrono::milliseconds get_control_peer_timeout() {
     return std::chrono::milliseconds {g_control_peer_timeout_ms.load(std::memory_order_acquire)};
+  }
+
+  bool get_pyrowave_high_priority() {
+    return g_pyrowave_high_priority.load(std::memory_order_acquire);
   }
 
   bool get_app_resume_terminate() {
@@ -1658,21 +1664,21 @@ namespace config {
     }
   }
 
-  int apply_flags(const char *line) {
+  int apply_flags(const char *line, std::bitset<flag::FLAG_SIZE> &target) {
     int ret = 0;
     while (*line != '\0') {
       switch (*line) {
         case '0':
-          config::sunshine.flags[config::flag::PIN_STDIN].flip();
+          target[flag::PIN_STDIN].flip();
           break;
         case '1':
-          config::sunshine.flags[config::flag::FRESH_STATE].flip();
+          target[flag::FRESH_STATE].flip();
           break;
         case '2':
-          config::sunshine.flags[config::flag::FORCE_VIDEO_HEADER_REPLACE].flip();
+          target[flag::FORCE_VIDEO_HEADER_REPLACE].flip();
           break;
         case 'p':
-          config::sunshine.flags[config::flag::UPNP].flip();
+          target[flag::UPNP].flip();
           break;
         default:
           BOOST_LOG(warning) << "config: Unrecognized flag: ["sv << *line << ']' << std::endl;
@@ -1728,6 +1734,8 @@ namespace config {
     int_between_f(vars, "hevc_mode", video.hevc_mode, {0, 3});
     int_between_f(vars, "av1_mode", video.av1_mode, {0, 3});
     bool_f(vars, "pyrowave", video.pyrowave);
+    bool pyrowave_high_priority = true;
+    bool_f(vars, "pyrowave_high_priority", pyrowave_high_priority);
     int_f(vars, "min_threads", video.min_threads);
     string_f(vars, "sw_preset", video.sw.sw_preset);
     if (!video.sw.sw_preset.empty()) {
@@ -1842,6 +1850,12 @@ namespace config {
     int_f(vars, "vk_rc_mode", video.vk.rc_mode);
 
     bool_f(vars, "rtx_hdr", video.rtx_hdr.enabled);
+    bool_f(vars, "rtx_hdr_desktop_always", video.rtx_hdr.desktop_always);
+#ifdef _WIN32
+    generic_f(vars, "hdr_provider", video.rtx_hdr.auto_hdr, [](std::string_view name) {
+      return name == "auto_hdr";
+    });
+#endif
     bool_f(vars, "rtx_hdr_force_sdr", video.rtx_hdr.force_sdr);
     int_between_f(vars, "rtx_hdr_sdr_brightness", video.rtx_hdr.sdr_brightness, {0, 100});
     int_between_f(vars, "rtx_hdr_contrast", video.rtx_hdr.contrast, {-100, 100});
@@ -2083,7 +2097,6 @@ namespace config {
     string_f(vars, "virtual_sink", audio.virtual_sink);
     bool_f(vars, "stream_audio", audio.stream);
     string_restricted_f(vars, "audio_format", audio.format, {"opus"sv, "ac3"sv, "eac3"sv});
-    bool_f(vars, "high_quality_audio", audio.high_quality_audio);
     bool_f(vars, "audio_sink_capture_only", audio.sink_capture_only);
     bool_f(vars, "install_steam_audio_drivers", audio.install_steam_drivers);
 
@@ -2294,9 +2307,10 @@ namespace config {
     config::apply_playnite(vars);
 #endif
 
+    sunshine.flags ^= command_line_flag_toggles;
     auto it = vars.find("flags"s);
     if (it != std::end(vars)) {
-      apply_flags(it->second.c_str());
+      apply_flags(it->second.c_str(), sunshine.flags);
 
       vars.erase(it);
     }
@@ -2376,6 +2390,7 @@ namespace config {
     // Publish the completed timeout after configuration parsing and side effects succeed.
     // A pending CONNECT can keep using the last completed policy during apply.
     g_control_peer_timeout_ms.store(static_cast<std::uint32_t>(control_peer_timeout.count()), std::memory_order_release);
+    g_pyrowave_high_priority.store(pyrowave_high_priority, std::memory_order_release);
     // Requests keep seeing the last completed value, never the reset default.
     g_app_resume_terminate.store(app_resume_terminate, std::memory_order_release);
 
@@ -2388,6 +2403,7 @@ namespace config {
   }
 
   int parse(int argc, char *argv[]) {
+    std::bitset<flag::FLAG_SIZE> cli_flag_toggles;
     std::unordered_map<std::string, std::string> cmd_vars;
 #ifdef _WIN32
     bool shortcut_launch = false;
@@ -2416,7 +2432,7 @@ namespace config {
 
           break;
         }
-        if (apply_flags(line + 1)) {
+        if (apply_flags(line + 1, cli_flag_toggles)) {
           logging::print_help(*argv);
           return -1;
         }
@@ -2459,6 +2475,7 @@ namespace config {
       auto vars = parse_config(file_handler::read_file(sunshine.config_file.c_str()));
 
       command_line_overrides = cmd_vars;
+      command_line_flag_toggles = cli_flag_toggles;
 
       merge_config_overrides(vars, cmd_vars);
       update_base_adapter_config_snapshot(vars);
@@ -2620,7 +2637,7 @@ namespace config {
 
 #ifdef _WIN32
     bool is_rtx_hdr_live_key(std::string_view key) {
-      return key == "rtx_hdr" ||
+      return key == "rtx_hdr" || key == "hdr_provider" || key == "rtx_hdr_desktop_always" ||
              key == "rtx_hdr_sdr_brightness" ||
              key == "rtx_hdr_contrast" ||
              key == "rtx_hdr_saturation" ||
@@ -2632,7 +2649,7 @@ namespace config {
       const std::unordered_map<std::string, std::string> &before,
       const std::unordered_map<std::string, std::string> &after
     ) {
-      for (const auto key : {"rtx_hdr"sv, "rtx_hdr_sdr_brightness"sv, "rtx_hdr_contrast"sv, "rtx_hdr_saturation"sv, "rtx_hdr_middle_gray"sv, "rtx_hdr_peak_brightness"sv}) {
+      for (const auto key : {"rtx_hdr"sv, "hdr_provider"sv, "rtx_hdr_desktop_always"sv, "rtx_hdr_sdr_brightness"sv, "rtx_hdr_contrast"sv, "rtx_hdr_saturation"sv, "rtx_hdr_middle_gray"sv, "rtx_hdr_peak_brightness"sv}) {
         const auto before_it = before.find(std::string(key));
         const auto after_it = after.find(std::string(key));
         if (before_it == before.end() && after_it == after.end()) {
@@ -2775,6 +2792,10 @@ namespace config {
         "vk_tune",
         "vk_rc_mode",
         "rtx_hdr",
+        "rtx_hdr_desktop_always",
+#ifdef _WIN32
+        "hdr_provider",
+#endif
         "rtx_hdr_force_sdr",
         "rtx_hdr_sdr_brightness",
         "rtx_hdr_contrast",
@@ -3255,6 +3276,8 @@ namespace config {
       const auto prev_dd_snapshot_exclude_devices = video.dd.snapshot_exclude_devices;
       const auto prev_dd_dummy_plug = video.dd.wa.dummy_plug_hdr10;
 #ifdef _WIN32
+      const auto prev_desktop_always = video.rtx_hdr.desktop_always;
+      const auto prev_auto_hdr = video.rtx_hdr.auto_hdr;
       const auto prev_rtx_hdr_enabled = video.rtx_hdr.enabled;
       const auto prev_rtx_hdr_sdr_brightness = video.rtx_hdr.sdr_brightness;
       const auto prev_rtx_hdr_contrast = video.rtx_hdr.contrast;
@@ -3299,6 +3322,8 @@ namespace config {
 #ifdef _WIN32
         const bool rtx_hdr_live_changed =
           prev_rtx_hdr_enabled != video.rtx_hdr.enabled ||
+          prev_auto_hdr != video.rtx_hdr.auto_hdr ||
+          prev_desktop_always != video.rtx_hdr.desktop_always ||
           prev_rtx_hdr_sdr_brightness != video.rtx_hdr.sdr_brightness ||
           prev_rtx_hdr_contrast != video.rtx_hdr.contrast ||
           prev_rtx_hdr_saturation != video.rtx_hdr.saturation ||

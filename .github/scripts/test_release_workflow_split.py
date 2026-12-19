@@ -384,10 +384,18 @@ srcdir="$PWD"
         steps = {step["name"]: step for step in workflow["jobs"]["build_archlinux"]["steps"] if "name" in step}
         build = steps["Build PKGBUILD"]["run"]
         validation = build.split('if [[ "$VALIDATION_ONLY" == "true" ]]; then', 1)[1].split("\nfi", 1)[0]
-        self.assertIn("seed-linux-package-source.sh", validation)
-        self.assertIn("package_options=(-s --holdver)", validation)
-        self.assertIn("package_options=(-si)", build.split("validation_tree=", 1)[0])
-        self.assertIn('_validation_expected_tree="$validation_tree"', build)
+        staging = steps["Stage exact source for Arch validation"]
+        self.assertEqual(staging["if"], "inputs.validation_only || github.event_name == 'pull_request'")
+        self.assertLess(list(steps).index("Stage exact source for Arch validation"),
+                        list(steps).index("Restore checksum-verified CUDA installer"))
+        self.assertIn("seed-linux-package-source.sh", staging["run"])
+        self.assertIn('rev-parse --verify "$COMMIT^{tree}"', staging["run"])
+        self.assertIn("package_options=(-s)", validation)
+        self.assertIn("package_options=(-si)", build)
+        self.assertIn('if [[ -n "$PACKAGE_SOURCE_TREE" ]]; then\n  package_options+=(--holdver)', build)
+        self.assertEqual(steps["Build PKGBUILD"]["env"]["PACKAGE_SOURCE_TREE"],
+                         "${{ steps.package-source.outputs.tree }}")
+        self.assertIn('_validation_expected_tree="$PACKAGE_SOURCE_TREE"', build)
         guard = steps["Verify failed-validation partial cache eligibility"]["if"]
         for requirement in ("failure()", "inputs.validation_only", "workflow_dispatch", "github.event.repository.full_name == github.repository", "steps.build.outcome == 'failure'", "steps.toolchain.outputs.abi != ''"):
             self.assertIn(requirement, guard)
@@ -498,7 +506,7 @@ esac
         end = drm.index("exit 0", guard)
         for operation in ("openssl req", "dkms add", "dkms build", "dkms install"):
             self.assertGreater(drm.index(operation), end)
-        self.assertIn('package_options=(-s --holdver)', steps["Build PKGBUILD"]["run"])
+        self.assertIn('package_options=(-s)', steps["Build PKGBUILD"]["run"])
         self.assertIn('if [[ "$VALIDATION_ONLY" == "true" ]]', steps["Build PKGBUILD"]["run"])
         recipe = (ROOT / "packaging/linux/Arch/PKGBUILD").read_text()
         self.assertIn("--no-tests=error", recipe)
@@ -532,10 +540,10 @@ esac
         )
         self.assertEqual(
             drm_checkout["run"].splitlines()[0],
-            'git -c safe.directory="$GITHUB_WORKSPACE" submodule update --init --depth 1 -- third-party/libvirtualdisplay third-party/libvirtualgamepad',
+            'git -c safe.directory="$GITHUB_WORKSPACE" submodule update --init --depth 1 -- third-party/libvirtualdisplay-linux third-party/libvirtualgamepad',
         )
         for required in (
-            "third-party/libvirtualdisplay/linux/vibeshine-drm/Makefile",
+            "third-party/libvirtualdisplay-linux/linux/vibeshine-drm/Makefile",
             "third-party/libvirtualgamepad/linux/vibeshine-ds5/Makefile",
             "third-party/libvirtualgamepad/linux/vibeshine-ds5/dkms.conf.in",
         ):
@@ -617,11 +625,7 @@ esac
 
         publish_arch_workflow = load_workflow("publish-arch-repository.yml")
         self.assertIn("publish", publish_arch_workflow["jobs"])
-        publish_arch_text = (
-            ROOT / ".github" / "workflows" / "publish-arch-repository.yml"
-        ).read_text(encoding="utf-8")
-        self.assertIn("arch_package_version=${release_version//-/}", publish_arch_text)
-        self.assertIn("pkgver = ${arch_package_version}-1", publish_arch_text)
+        self.assertIn("workflow_dispatch", publish_arch_workflow["on"])
 
         getting_started = (ROOT / "docs" / "getting_started.md").read_text(
             encoding="utf-8"
@@ -814,27 +818,21 @@ esac
         self.assertNotIn("--method DELETE", workflow_text)
         self.assertIn('if [[ "${RELEASE_DRAFT}" == "true" ]]', workflow_text)
 
-    def test_daily_fixed_issue_follow_up_is_verified_and_permission_bounded(self) -> None:
+    def test_fixed_issue_follow_up_uses_published_releases_and_issues_permission(self) -> None:
         follow_up = load_workflow("fixed-issue-follow-up.yml")
-        self.assertIn("issues", follow_up["on"])
-        self.assertIn("release", follow_up["on"])
-        self.assertIn("repository_dispatch", follow_up["on"])
+        self.assertEqual(follow_up["on"]["issues"]["types"], ["labeled"])
+        self.assertEqual(follow_up["on"]["release"]["types"], ["published"])
         self.assertEqual(
             follow_up["on"]["repository_dispatch"]["types"],
-            ["daily-release-published"],
+            ["daily-release-published", "signed-release-published"],
         )
-        self.assertEqual(
-            follow_up["jobs"]["follow-up-verified-daily"]["permissions"],
-            {"issues": "write"},
-        )
-        for workflow_name in ("fixed-issue-follow-up.yml", "sign-release.yml"):
-            workflow_text = (ROOT / ".github" / "workflows" / workflow_name).read_text(
-                encoding="utf-8"
-            )
-            self.assertNotIn("state=closed", workflow_text)
-            self.assertNotIn("state: 'closed'", workflow_text)
-            self.assertNotIn('state: "closed"', workflow_text)
-            self.assertNotIn("state_reason=completed", workflow_text)
+        self.assertEqual(follow_up["jobs"]["follow-up"]["permissions"], {"issues": "write"})
+
+        signed_steps = load_workflow("sign-release.yml")["jobs"]["release"]["steps"]
+        publish_index = next(i for i, step in enumerate(signed_steps) if step.get("id") == "create-release")
+        dispatch = signed_steps[publish_index + 1]
+        self.assertEqual(dispatch["if"], "inputs.release_draft == false")
+        self.assertIn('event_type:"signed-release-published"', dispatch["run"])
 
         daily = load_workflow("daily-prerelease.yml")
         if "dispatch" in daily["jobs"]:

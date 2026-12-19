@@ -524,7 +524,7 @@ jobs:
       ${{ always() && !cancelled() && needs.resolve_release.result == 'success' &&
           (needs.build-windows.result == 'success' || needs.reuse-windows.result == 'success') }}
     permissions:
-      actions: read
+      actions: write
       contents: write
       issues: write
     runs-on: ubuntu-latest
@@ -960,3 +960,31 @@ jobs:
             current_release="$(gh api "repos/${GITHUB_REPOSITORY}/releases/${release_id}")"
             jq -e --argjson prerelease "${PRERELEASE}" '.draft == false and .prerelease == $prerelease and (.published_at | type == "string" and length > 0)' <<< "${current_release}" >/dev/null
           fi
+
+      - name: Queue fixed issue follow-up after uploading signed packages
+        if: inputs.release_draft == false
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ steps.create-release.outputs.release_id }}
+        run: |
+          set -euo pipefail
+          tag="$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" --jq .tag_name)"
+          payload="$(jq -n --arg tag "$tag" \
+            '{event_type:"signed-release-published",client_payload:{tag_name:$tag}}')"
+          if ! gh api --method POST "repos/$GITHUB_REPOSITORY/dispatches" --input - <<< "$payload" >/dev/null; then
+            echo "::warning::Could not queue fixed issue follow-up for $tag."
+          fi
+
+      - name: Publish stable Arch repository
+        if: ${{ inputs.release_draft != true && steps.release-metadata.outputs.prerelease == 'false' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ needs.resolve_release.outputs.tag_name }}
+        run: |
+          set -euo pipefail
+          latest_tag="$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name)"
+          if [[ "$latest_tag" != "$TAG_NAME" ]]; then
+            echo "Skipping Arch publication because ${TAG_NAME} is no longer the latest stable release."
+            exit 0
+          fi
+          gh workflow run publish-arch-repository.yml --ref master -f release_tag="${TAG_NAME}"

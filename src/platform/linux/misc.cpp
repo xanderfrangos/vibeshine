@@ -693,6 +693,7 @@ namespace platf {
   }
 
   bool send_batch(batched_send_info_t &send_info) {
+    send_info.socket_error = 0;
     auto sockfd = (int) send_info.native_socket;
     struct msghdr msg = {};
 
@@ -836,7 +837,8 @@ namespace platf {
             pfd.events = POLLOUT;
 
             if (poll(&pfd, 1, -1) != 1) {
-              BOOST_LOG(warning) << "poll() failed: "sv << errno;
+              send_info.socket_error = errno;
+              BOOST_LOG(warning) << "poll() failed: "sv << send_info.socket_error;
               break;
             }
 
@@ -844,7 +846,8 @@ namespace platf {
             continue;
           }
 
-          BOOST_LOG(verbose) << "sendmsg() failed: "sv << errno;
+          send_info.socket_error = errno;
+          BOOST_LOG(verbose) << "sendmsg() failed: "sv << send_info.socket_error;
           break;
         }
 
@@ -860,6 +863,7 @@ namespace platf {
 
     {
       // If GSO is not supported, use sendmmsg() instead.
+      send_info.socket_error = 0;
       std::vector<struct mmsghdr> msgs(send_info.block_count);
       std::vector<struct iovec> iovs(send_info.block_count * (send_info.headers ? 2 : 1));
       int iov_idx = 0;
@@ -898,7 +902,8 @@ namespace platf {
             pfd.events = POLLOUT;
 
             if (poll(&pfd, 1, -1) != 1) {
-              BOOST_LOG(warning) << "poll() failed: "sv << errno;
+              send_info.socket_error = errno;
+              BOOST_LOG(warning) << "poll() failed: "sv << send_info.socket_error;
               break;
             }
 
@@ -906,7 +911,8 @@ namespace platf {
             continue;
           }
 
-          BOOST_LOG(warning) << "sendmmsg() failed: "sv << errno;
+          send_info.socket_error = errno;
+          BOOST_LOG(warning) << "sendmmsg() failed: "sv << send_info.socket_error;
           return false;
         }
 
@@ -918,6 +924,7 @@ namespace platf {
   }
 
   bool send(send_info_t &send_info) {
+    send_info.socket_error = 0;
     auto sockfd = (int) send_info.native_socket;
     struct msghdr msg = {};
 
@@ -1019,8 +1026,9 @@ namespace platf {
       pfd.events = POLLOUT;
 
       if (poll(&pfd, 1, -1) != 1) {
-        BOOST_LOG(warning) << "poll() failed: "sv << errno;
-        break;
+        send_info.socket_error = errno;
+        BOOST_LOG(warning) << "poll() failed: "sv << send_info.socket_error;
+        return false;
       }
 
       // Try to send again
@@ -1028,7 +1036,8 @@ namespace platf {
     }
 
     if (bytes_sent < 0) {
-      BOOST_LOG(warning) << "sendmsg() failed: "sv << errno;
+      send_info.socket_error = errno;
+      BOOST_LOG(warning) << "sendmsg() failed: "sv << send_info.socket_error;
       return false;
     }
 
@@ -1430,18 +1439,19 @@ namespace platf {
       // state populated by enumeration. This must run while CAP_SYS_ADMIN is
       // still available, before the normal compositor path drops it below.
       const auto kms_outputs = kms_display_names(hwdevice_type);
-      if (kms_outputs.empty()) {
-        BOOST_LOG(error) << "Direct KMS capture is unavailable for private display ["sv
-                         << display_name << "]; select a different capture method explicitly to try compositor capture."sv;
-        return nullptr;
-      } else if (auto kms = kms_display(hwdevice_type, display_name, config)) {
-        BOOST_LOG(info) << "Screencasting private display ["sv << display_name << "] with KMS"sv;
-        return kms;
-      } else {
-        BOOST_LOG(error) << "Direct KMS capture failed for private display ["sv
-                         << display_name << "]; select a different capture method explicitly to try compositor capture."sv;
-        return nullptr;
+      if (!kms_outputs.empty()) {
+        if (auto kms = kms_display(hwdevice_type, display_name, config)) {
+          BOOST_LOG(info) << "Screencasting private display ["sv << display_name << "] with KMS"sv;
+          return kms;
+        }
       }
+#ifdef SUNSHINE_BUILD_SESSION_KWIN_CAPTURE
+      if (auto recovery = session_kwin_capture::open(hwdevice_type, display_name, config)) return recovery;
+#endif
+      BOOST_LOG(error) << "Could not open the requested capture format on private display ["sv
+                       << display_name << "] after KMS "sv
+                       << (kms_outputs.empty() ? "found no outputs."sv : "failed to open the display."sv);
+      return nullptr;
     }
 
     if (sources[source::KMS]) {
@@ -1455,6 +1465,11 @@ namespace platf {
       if (kms) {
         BOOST_LOG(info) << "Screencasting with KMS"sv;
       }
+#ifdef SUNSHINE_BUILD_SESSION_KWIN_CAPTURE
+      else if (private_output) {
+        return session_kwin_capture::open(hwdevice_type, display_name, config);
+      }
+#endif
       return kms;
     }
 #endif

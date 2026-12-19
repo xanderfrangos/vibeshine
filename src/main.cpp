@@ -61,6 +61,9 @@
 #elif defined(__linux__)
   #include "src/platform/linux/capability_sanitizer.h"
   #include "src/platform/linux/maintenance_cli.h"
+  #if defined(SUNSHINE_BUILD_KWIN) && !defined(SUNSHINE_BUILD_STEAMOS)
+    #include "src/platform/linux/kwin_capture_relay.h"
+  #endif
   #include "src/platform/linux/private_display.h"
   #include "src/platform/linux/display_backend.h"
 
@@ -307,6 +310,16 @@ int main(int argc, char *argv[]) {
     std::fprintf(stderr, "Vibeshine: failed to sanitize Linux startup capabilities: %s\n",
                  std::strerror(error_number));
     return 1;
+  }
+  if (argc >= 2 && argv[1] == "--session-kwin-capture"sv) {
+  #if defined(SUNSHINE_BUILD_KWIN) && !defined(SUNSHINE_BUILD_STEAMOS)
+    // The session worker releases its local Wayland, PipeWire and Qt objects
+    // before returning. QtDBus retains a thread until process exit; it must
+    // not run global teardown after the dynamically loaded observer returns.
+    std::_Exit(platf::kwin_capture_relay::run_worker(argc, argv));
+  #else
+    return 2;
+  #endif
   }
   // Block termination before any worker or GPU resource can exist. Every
   // subsequently created thread inherits this mask; one dedicated sigwait()
@@ -749,7 +762,7 @@ int main(int argc, char *argv[]) {
 #ifndef __linux__
   // Other platforms retain their native signal/control handlers. Linux has
   // blocked these signals process-wide and consumes them synchronously above.
-  on_signal(SIGINT, [&shutdown_signal_requested, shutdown_event]() {
+  on_signal(SIGINT, [&shutdown_signal_requested = shutdown_signal_requested, shutdown_event]() {
     shutdown_signal_requested.store(true, std::memory_order_relaxed);
     BOOST_LOG(info) << "Interrupt handler called"sv;
 
@@ -762,7 +775,7 @@ int main(int argc, char *argv[]) {
   #endif
   });
 
-  on_signal(SIGTERM, [&shutdown_signal_requested, shutdown_event]() {
+  on_signal(SIGTERM, [&shutdown_signal_requested = shutdown_signal_requested, shutdown_event]() {
     shutdown_signal_requested.store(true, std::memory_order_relaxed);
     BOOST_LOG(info) << "Terminate handler called"sv;
 

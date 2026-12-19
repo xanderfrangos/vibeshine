@@ -934,7 +934,6 @@ export const settingsCategories: SettingsCategory[] = [
             option('ac3', 'config.audio_format_ac3'),
             option('eac3', 'config.audio_format_eac3'),
           ]),
-          boolean('high_quality_audio', { visibleWhen: { key: 'audio_format', notEquals: 'opus' } }),
           text('audio_sink', { monospace: true, stacked: true }),
           boolean('audio_sink_capture_only', { platform: 'windows' }),
           text('virtual_sink', { monospace: true, stacked: true }),
@@ -1225,7 +1224,6 @@ export const settingsDefaults: Record<string, unknown> = {
   key_repeat_frequency: 24.9,
   install_steam_audio_drivers: true,
   audio_format: 'opus',
-  high_quality_audio: false,
   audio_sink: '',
   audio_sink_capture_only: false,
   virtual_sink: '',
@@ -1384,6 +1382,7 @@ export const settingsDestinations: Array<{
       'steam_auto_sync',
       'steam_exclude_games',
       'steam_include_tools',
+      'steam_match_shortcut_artwork',
     ],
   },
   {

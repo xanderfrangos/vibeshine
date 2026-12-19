@@ -42,7 +42,6 @@
   #include "src/platform/windows/display_helper_reactivation.h"
   #include "src/globals.h"
   #include "src/logging.h"
-  #include "src/version_compare.h"
   #include "src/platform/windows/display_helper_coordinator.h"
   #include "src/platform/windows/display_helper_request_helpers.h"
   #include "src/platform/windows/frame_limiter_nvcp.h"
@@ -895,21 +894,8 @@ namespace {
   // Used to avoid spamming DISARM frames and to enable a kill-switch if IPC is wedged.
   static std::atomic<bool> g_restore_expected {false};
 
-  // Resolve the effective display helper engine. In automatic mode the v2 engine
-  // only rides pre-release builds; stable releases keep the legacy engine until
-  // v2 has soaked, and users opt in explicitly via dd_display_helper_engine.
   static bool use_legacy_helper_engine() {
-    using engine_e = config::video_t::dd_t::helper_engine_e;
-    switch (config::video.dd.display_helper_engine) {
-      case engine_e::legacy:
-        return true;
-      case engine_e::v2:
-        return false;
-      case engine_e::automatic:
-      default:
-        break;
-    }
-    return !version_compare::is_prerelease_build(PROJECT_BUILD_CHANNEL, PROJECT_VERSION);
+    return config::video.dd.display_helper_engine == config::video_t::dd_t::helper_engine_e::legacy;
   }
   static std::atomic<std::uint64_t> g_restore_generation {0};
   static std::atomic<std::uint64_t> g_final_restore_cleanup_generation {0};
@@ -1593,7 +1579,6 @@ namespace {
     if (!force_enable && !dd_feature_enabled()) {
       return false;
     }
-    const bool shutting_down = shutdown_requested();
     std::unique_lock<std::mutex> lg(helper_mutex(), std::defer_lock);
     while (!lg.try_lock()) {
       if (!sleep_with_cancellation(
@@ -1697,12 +1682,14 @@ namespace {
                 operation_deadline)) {
             return false;
           }
-          BOOST_LOG(warning) << "Display helper process ping failed; keeping existing instance and deferring restart.";
-          note_helper_start_failure("failed ping");
-          return false;
-        }
-
-        if (engine_matches) {
+          // The helper may have completed its idle shutdown during the probes.
+          wait = WaitForSingleObject(h, 0);
+          if (wait != WAIT_OBJECT_0) {
+            BOOST_LOG(warning) << "Display helper process ping failed; keeping existing instance and deferring restart.";
+            note_helper_start_failure("failed ping");
+            return false;
+          }
+        } else {
           if (platf::display_helper_client::send_ping_fast(
                 100,
                 operation_deadline)) {
@@ -1755,7 +1742,8 @@ namespace {
             return false;
           }
         }
-      } else {
+      }
+      if (wait != WAIT_TIMEOUT) {
         // Process exited; fall through to restart
         platf::display_helper_client::set_expected_helper_process_id(0);
         platf::display_helper_client::set_private_control_pipe_name({});
@@ -1765,7 +1753,7 @@ namespace {
         g_running_helper_legacy.reset();
       }
     }
-    if (shutting_down ||
+    if (shutdown_requested() ||
         cancellation_requested(cancellation_predicate) ||
         operation_deadline_expired(operation_deadline)) {
       return false;
@@ -2195,8 +2183,9 @@ namespace {
       j["wa_hdr_toggle"] = true;
     }
 
-    if (request.virtual_display_arrangement) {
+    if (request.virtual_display_arrangement && request.session_overrides.virtual_display_override.value_or(false)) {
       j["sunshine_virtual_layout"] = virtual_layout_to_string(*request.virtual_display_arrangement);
+      j["sunshine_virtual_screen"] = true;
     }
 
     if (!request.topology.topology.empty()) {
@@ -2696,27 +2685,6 @@ namespace display_helper_integration {
       std::move(cancelled),
       static_cast<int>(remaining.count())
     );
-  }
-
-  bool run_owned_layout_repair(
-    const std::function<bool()> &validate_owner,
-    const std::function<void()> &repair,
-    const std::function<bool()> &cancelled
-  ) {
-    // The caller observes the desktop again within a fraction of a second, so
-    // never wait here: a queued APPLY or REVERT decides the layout instead.
-    std::unique_lock<std::mutex> execution_lock(pending_apply_execution_mutex(), std::try_to_lock);
-    if (!execution_lock.owns_lock() || cancellation_requested(cancelled) || has_pending_apply() ||
-        g_restore_expected.load(std::memory_order_acquire) || !validate_owner() ||
-        cancellation_requested(cancelled)) {
-      return false;
-    }
-    auto borrowed_output_mutation = display_helper::borrow::native_mutation_scope_t::enter(false);
-    if (!borrowed_output_mutation) {
-      return false;
-    }
-    repair();
-    return true;
   }
 
   bool apply(
