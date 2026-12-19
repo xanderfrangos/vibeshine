@@ -513,6 +513,9 @@ namespace config {
   std::chrono::milliseconds get_control_peer_timeout();
   // Last completed apply, sampled when a PyroWave session creates its encoder.
   bool get_pyrowave_high_priority();
+  // app_resume_terminate from the last completed apply. Request handlers read
+  // this instead of `video`, which a hot apply resets and rewrites.
+  bool get_app_resume_terminate();
   extern nvhttp_t nvhttp;
   extern input_t input;
   extern frame_limiter_t frame_limiter;
