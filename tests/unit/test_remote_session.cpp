@@ -171,7 +171,8 @@ TEST(RemoteSession, SecondaryClientsGetResumeAndTerminateBackWhileRemoteSessions
   EXPECT_FALSE(remote_session::project(caller("other"), game(), {}, configured, false, false).free);
   // A retained monitor is unaffected by the setting.
   const auto monitor = remote_session::project(caller("monitor"), {}, {.role = remote_session::role_e::monitor, .retained = true}, configured, true, false);
-  EXPECT_EQ(ids(monitor), (std::vector<std::int32_t> {remote_session::resume_id, remote_session::disconnect_monitor_id}));
+  EXPECT_EQ(ids(monitor), (std::vector<std::int32_t> {remote_session::resume_id, remote_session::disconnect_monitor_id, 1, 42}));
+  EXPECT_EQ(ids(monitor), ids(remote_session::project(caller("monitor"), {}, {.role = remote_session::role_e::monitor, .retained = true}, configured, true, true)));
 
   EXPECT_FALSE(remote_session::resume_terminate_enabled(false, false));
   EXPECT_TRUE(remote_session::resume_terminate_enabled(false, true));
